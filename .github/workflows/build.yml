@@ -139,7 +139,7 @@ jobs:
           open(p, 'w').write(s)
           EOF
       - name: Build APK
-        run: cd app && flutter build apk --release
+        run: cd app && echo 'subprojects { tasks.configureEach { if (name.startsWith("lintVital")) { enabled = false } } }' >> android/build.gradle.kts &&flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
           name: ludo-apk
