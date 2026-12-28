@@ -24,6 +24,30 @@ jobs:
           sed -i 's/^  uses-material-design: true/  uses-material-design: true\n  assets:\n    - assets\/ludo.html/' pubspec.yaml
           rm -rf test
 
+          python3 -m pip install pillow || python3 -m pip install --break-system-packages pillow
+          cat > icon.py <<'EOF'
+          from PIL import Image, ImageDraw
+          S = 1024
+          im = Image.new('RGB', (S, S), '#1e6fe0')
+          d = ImageDraw.Draw(im)
+          h = S // 2
+          d.rectangle([0, 0, h, h], fill='#e53935')
+          d.rectangle([h, 0, S, h], fill='#2e9e44')
+          d.rectangle([h, h, S, S], fill='#f4b400')
+          d.line([h, 0, h, S], fill='white', width=36)
+          d.line([0, h, S, h], fill='white', width=36)
+          d.rounded_rectangle([262, 262, 762, 762], radius=110, fill='white', outline='#151a3a', width=24)
+          for x, y in [(382, 382), (642, 382), (512, 512), (382, 642), (642, 642)]:
+              d.ellipse([x - 52, y - 52, x + 52, y + 52], fill='#151a3a')
+          for name, n in [('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhdpi', 192)]:
+              im.resize((n, n), Image.LANCZOS).save(f'android/app/src/main/res/mipmap-{name}/ic_launcher.png')
+          im.resize((512, 512), Image.LANCZOS).save('icon-512.png')
+          EOF
+          python3 icon.py
+
+          # Keep rule: without it the release app closes on launch (ads SDK + R8)
+          echo '-keep class * extends androidx.room.RoomDatabase { <init>(); }' >> android/app/proguard-rules.pro
+
           cat > lib/main.dart <<'EOF'
           import 'package:flutter/material.dart';
           import 'package:flutter/services.dart';
@@ -61,7 +85,8 @@ jobs:
                 ..setJavaScriptMode(JavaScriptMode.unrestricted)
                 ..setBackgroundColor(bg)
                 ..addJavaScriptChannel('Ads', onMessageReceived: (_) => showFull())
-                ..setNavigationDelegate(NavigationDelegate(onPageFinished: (_) {
+                // Security: the game can never navigate to another website.
+                ..setNavigationDelegate(NavigationDelegate(onNavigationRequest: (_) => NavigationDecision.prevent, onPageFinished: (_) {
                   web.runJavaScript(
                       "document.getElementById('back').addEventListener('click',function(){Ads.postMessage('menu')})");
                 }));
@@ -133,13 +158,16 @@ jobs:
           p = 'android/app/src/main/AndroidManifest.xml'
           s = open(p).read()
           s = s.replace('<application', '<uses-permission android:name="android.permission.INTERNET"/>\n    <application', 1)
-          s = s.replace('android:label="ludo_game"', 'android:label="Ludo Saanp Seedhi"')
+          s = s.replace('android:label="ludo_game"', 'android:label="Ludo Saanp Seedhi" android:allowBackup="false" android:usesCleartextTraffic="false"')
           meta = '<meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="ca-app-pub-3940256099942544~3347511713"/>\n    </application>'
           s = s.replace('</application>', meta)
           open(p, 'w').write(s)
           EOF
       - name: Build APK
-        run: cd app && echo 'subprojects { tasks.configureEach { if (name.startsWith("lintVital")) { enabled = false } } }' >> android/build.gradle.kts &&flutter build apk --release
+        run: |
+          cd app
+          echo 'subprojects { tasks.configureEach { if (name.startsWith("lintVital")) { enabled = false } } }' >> android/build.gradle.kts
+          flutter build apk --release --obfuscate --split-debug-info=build/symbols
       - uses: actions/upload-artifact@v4
         with:
           name: ludo-apk
