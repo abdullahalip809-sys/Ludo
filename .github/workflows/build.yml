@@ -1,0 +1,146 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Create app
+        run: |
+          flutter create --org com.abdullah --project-name ludo_game --platforms android app
+          mkdir -p app/assets
+          cp ludo.html app/assets/ludo.html
+          cd app
+          flutter pub add webview_flutter google_mobile_ads:^9.3.0
+          sed -i 's/^  uses-material-design: true/  uses-material-design: true\n  assets:\n    - assets\/ludo.html/' pubspec.yaml
+          rm -rf test
+
+          cat > lib/main.dart <<'EOF'
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+          import 'package:google_mobile_ads/google_mobile_ads.dart';
+          import 'package:webview_flutter/webview_flutter.dart';
+
+          // Google TEST ad IDs. Replace with real IDs later.
+          const bannerId = 'ca-app-pub-3940256099942544/6300978111';
+          const interstitialId = 'ca-app-pub-3940256099942544/1033173712';
+          const bg = Color(0xFF151A3A);
+
+          void main() {
+            WidgetsFlutterBinding.ensureInitialized();
+            MobileAds.instance.initialize();
+            runApp(const MaterialApp(debugShowCheckedModeBanner: false, home: Game()));
+          }
+
+          class Game extends StatefulWidget {
+            const Game({super.key});
+            @override
+            State<Game> createState() => _GameState();
+          }
+
+          class _GameState extends State<Game> {
+            final web = WebViewController();
+            BannerAd? banner;
+            bool bannerReady = false;
+            InterstitialAd? full;
+            DateTime lastShown = DateTime.now();
+
+            @override
+            void initState() {
+              super.initState();
+              web
+                ..setJavaScriptMode(JavaScriptMode.unrestricted)
+                ..setBackgroundColor(bg)
+                ..addJavaScriptChannel('Ads', onMessageReceived: (_) => showFull())
+                ..setNavigationDelegate(NavigationDelegate(onPageFinished: (_) {
+                  web.runJavaScript(
+                      "document.getElementById('back').addEventListener('click',function(){Ads.postMessage('menu')})");
+                }));
+              rootBundle.loadString('assets/ludo.html').then((html) => web.loadHtmlString(
+                  html, baseUrl: 'https://abdullahalip809-sys.github.io/Ludo/'));
+              banner = BannerAd(
+                adUnitId: bannerId,
+                size: AdSize.banner,
+                request: const AdRequest(),
+                listener: BannerAdListener(
+                  onAdLoaded: (_) => setState(() => bannerReady = true),
+                  onAdFailedToLoad: (ad, _) => ad.dispose(),
+                ),
+              )..load();
+              loadFull();
+            }
+
+            void loadFull() {
+              InterstitialAd.load(
+                adUnitId: interstitialId,
+                request: const AdRequest(),
+                adLoadCallback: InterstitialAdLoadCallback(
+                  onAdLoaded: (ad) => full = ad,
+                  onAdFailedToLoad: (_) => full = null,
+                ),
+              );
+            }
+
+            // Full screen ad on returning to menu, at most once in 2 minutes.
+            void showFull() {
+              if (DateTime.now().difference(lastShown).inSeconds < 120) return;
+              final ad = full;
+              if (ad == null) {
+                loadFull();
+                return;
+              }
+              full = null;
+              lastShown = DateTime.now();
+              ad.fullScreenContentCallback = FullScreenContentCallback(
+                onAdDismissedFullScreenContent: (a) {
+                  a.dispose();
+                  loadFull();
+                },
+                onAdFailedToShowFullScreenContent: (a, _) {
+                  a.dispose();
+                  loadFull();
+                },
+              );
+              ad.show();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                backgroundColor: bg,
+                body: SafeArea(
+                  child: Column(children: [
+                    Expanded(child: WebViewWidget(controller: web)),
+                    if (bannerReady)
+                      SizedBox(width: 320, height: 50, child: AdWidget(ad: banner!)),
+                  ]),
+                ),
+              );
+            }
+          }
+          EOF
+
+          python3 - <<'EOF'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          s = s.replace('<application', '<uses-permission android:name="android.permission.INTERNET"/>\n    <application', 1)
+          s = s.replace('android:label="ludo_game"', 'android:label="Ludo Saanp Seedhi"')
+          meta = '<meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="ca-app-pub-3940256099942544~3347511713"/>\n    </application>'
+          s = s.replace('</application>', meta)
+          open(p, 'w').write(s)
+          EOF
+      - name: Build APK
+        run: cd app && flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ludo-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk
